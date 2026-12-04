@@ -110,7 +110,8 @@ def test_per_group_hyperparameters():
     a = torch.nn.Parameter(torch.ones(4))
     b = torch.nn.Parameter(torch.ones(4))
     opt = Cat([{"params": [a]}, {"params": [b], "init_agreement": 1.0}],
-              lr=0.1, init_agreement=0.0, noise_level=0.0, weight_decay=0.0)
+              lr=0.1, init_agreement=0.0, noise_level=0.0, weight_decay=0.0,
+              betas=(0.9, 0.97))
     a.grad = torch.ones(4)
     b.grad = torch.ones(4)
     opt.step()
@@ -153,7 +154,7 @@ def test_first_step_is_symmetric_in_gradient_sign():
 
 def test_zero_gradient_relaxes_agreement_to_neutral():
     p = torch.nn.Parameter(torch.ones(2))
-    opt = Cat([p], init_agreement=1.0, noise_level=0.0)
+    opt = Cat([p], init_agreement=1.0, noise_level=0.0, betas=(0.9, 0.97))
     for _ in range(200):
         p.grad = torch.tensor([0.0, 1.0])
         opt.step()
@@ -183,7 +184,7 @@ def test_small_tensors_use_exact_quantile():
 
 def test_bfloat16_params_keep_fp32_state():
     p = torch.nn.Parameter(torch.ones(8, dtype=torch.bfloat16))
-    opt = Cat([p], noise_level=0.0)
+    opt = Cat([p], noise_level=0.0, betas=(0.9, 0.97))
     for _ in range(300):
         p.grad = torch.ones(8, dtype=torch.bfloat16)
         opt.step()
@@ -234,3 +235,11 @@ def test_load_state_dict_keeps_fp32_state_for_bf16_params():
     opt.step()
     opt2.step()
     assert torch.equal(p, q)
+
+
+def test_defaults():
+    """Paper defaults: betas (0.95, 0.99), winsorization off (dev-set re-test 2026-12)."""
+    p = torch.nn.Parameter(torch.ones(3))
+    g = Cat([p]).param_groups[0]
+    assert g["betas"] == (0.95, 0.99) and g["winsorize"] == 0.0
+    assert g["lr"] == 5e-4 and g["weight_decay"] == 0.05 and g["noise_level"] == 0.2

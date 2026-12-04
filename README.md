@@ -9,8 +9,8 @@ Lion, every element's step is scaled by an EMA of how often its gradient sign
 changes the direction of the update, not only its length: elements whose
 gradient keeps contradicting their momentum take relatively smaller steps, which
 steers optimization towards regions where the gradient field is stable.
-Gradients are winsorized per tensor and a small Gaussian noise is added to the
-step.
+A small Gaussian noise is added to the step; gradients can optionally be
+winsorized per tensor.
 
 > Paper: *Robust optimization using convergence agreement throttling* (in preparation).
 
@@ -67,7 +67,7 @@ State per element: momentum `m` (starts at 0) and agreement `a` in `[0, 1]`
 `theta`:
 
 ```
-g      = clip(g, -c, c)            c = (1 - winsorize) quantile of |g| in this tensor
+g      = clip(g, -c, c)            c = (1 - winsorize) quantile of |g| (only if winsorize > 0)
 u      = sign(beta1 * m + (1 - beta1) * g)                    # Lion's direction
 agree  = (1 + sign(m) * sign(g)) / 2                          # 1 agree, 0 disagree, 0.5 unknown
 s      = (beta1 * a + (1 - beta1) * agree) ** 2               # agreement scale in [0, 1]
@@ -93,7 +93,7 @@ Notes:
   `lr * s * (1 - wd)`, independently of `|theta|`. This is neither L1
   regularization (a gradient term) nor AdamW/Lion decay (proportional to
   `theta`). With `wd >= 1` an element can no longer move away from zero.
-- **Winsorization** clips the largest `winsorize` fraction of `|g|` per tensor.
+- **Winsorization** (optional, off by default) clips the largest `winsorize` fraction of `|g|` per tensor.
   The direction is a sign, so this matters through the momentum, where it
   keeps a few outlier gradients from dominating `m`.
 
@@ -103,10 +103,10 @@ Notes:
 |---|---|---|
 | `params` | | Iterable of parameters or dicts defining parameter groups. |
 | `lr` | `5e-4` | Learning rate. Largest possible per-element step: `lr * (1 + weight_decay + \|noise\|)`; typical steps are smaller. |
-| `betas` | `(0.9, 0.97)` | `beta1`: interpolation of the current gradient into the direction and the scale. `beta2`: decay of the momentum and agreement EMAs. |
+| `betas` | `(0.95, 0.99)` | `beta1`: interpolation of the current gradient into the direction and the scale. `beta2`: decay of the momentum and agreement EMAs. |
 | `weight_decay` | `0.05` | Skew of every step towards zero (see above). `0` disables it. |
 | `init_agreement` | `0.5` | Initial agreement in `[0, 1]`. Smaller values make the first steps smaller; at 0.5 the first scale is 0.25. |
-| `winsorize` | `0.05` | Fraction of the largest `\|g\|` per tensor clipped to the quantile. Clips at most `floor(winsorize * n)` of `n` elements, so tensors with fewer than `1 / winsorize` elements are untouched. `0` disables it. |
+| `winsorize` | `0` | Off by default: in our benchmarks it did not help and made training at high learning rates less stable. Fraction of the largest `\|g\|` per tensor clipped to the quantile. Clips at most `floor(winsorize * n)` of `n` elements, so tensors with fewer than `1 / winsorize` elements are untouched. `0` disables it. |
 | `winsorize_samples` | `16384` | Maximum number of elements used to estimate the clipping quantile (deterministic, layout-independent subsample: positions `(offset + i*s) mod n` with `s` coprime to `n`, offset moving each step; no RNG use). Smaller tensors use the exact quantile. `None` = always exact. |
 | `noise_level` | `0.2` | Std of the Gaussian noise added to the sign step (scaled by `s` like the rest). `0` disables it. Uses the global PyTorch RNG. |
 | `state_dtype` | `torch.float32` | Minimum dtype of the momentum/agreement buffers and of the update math (the wider of this and the parameter dtype is used, so bf16 params get fp32 state and fp64 params keep fp64). `None` = parameter dtype. Strings like `"float32"` work. |
@@ -126,8 +126,9 @@ All arguments except `state_dtype` can be set per parameter group.
   On a larger model, `1e-3` diverged after ~3k steps where `1e-4` trained
   stably. If training diverges late, lower the lr: Cat slows parameter drift but
   does not bound the parameter norm.
-- **No warmup schedule.** The agreement scale engages each element by its own
-  history. Lower `init_agreement` if the first steps are too aggressive.
+- **Schedule.** Our benchmarks use a 1-epoch linear warmup followed by cosine
+  decay to 0, the same as for AdamW. Lower `init_agreement` if the first steps
+  are still too aggressive.
 - **Deterministic runs:** set `noise_level=0`. **No decay:** set
   `weight_decay=0` to disable the skew towards zero.
 - **Watch the agreement histogram.** Expect a narrow distribution around 0.5.
@@ -149,14 +150,14 @@ All arguments except `state_dtype` can be set per parameter group.
 
 ## Performance
 
-Cat's cost is a handful of element-wise kernels per tensor, similar to Lion,
-plus the clipping quantile. Measured on a GPT-like model (25M parameters, 73
-tensors, Apple M-series GPU): 64 ms/step with the default sampled quantile,
-112 ms/step with `winsorize_samples=None`, and 55 ms/step without
-winsorization. On real gradients of conv and transformer layers (TorchOBS
-`cifar100_wrn404`, `ptb_gpt_micro`, `food101_vit_micro`, ...), the realized
-clipped fraction with 16384 samples stayed within 0.5 percentage points of
-`winsorize`.
+Cat's cost is a handful of element-wise kernels per tensor, similar to Lion.
+Measured on a GPT-like model (25M parameters, 73 tensors, Apple M-series GPU):
+55 ms/step with the defaults (no winsorization). Optional winsorization adds the
+clipping quantile: 64 ms/step with `winsorize=0.05` and the sampled quantile,
+112 ms/step with `winsorize_samples=None`. On real gradients of conv and
+transformer layers (TorchOBS `cifar100_wrn404`, `ptb_gpt_micro`,
+`food101_vit_micro`, ...), the realized clipped fraction with 16384 samples
+stayed within 0.5 percentage points of `winsorize`.
 
 ## Limitations
 

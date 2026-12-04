@@ -79,10 +79,10 @@ class Cat(Optimizer):
     :math:`s_t` like the rest. It keeps exploration going where the agreement is
     low.
 
-    **Winsorization** clips the largest ``winsorize`` fraction of :math:`|g|` in
+    **Winsorization** (optional, off by default) clips the largest ``winsorize`` fraction of :math:`|g|` in
     each tensor to the quantile. The direction is a sign, so clipping acts
     through the momentum, keeping a few outlier gradients from dominating it.
-    By default the quantile is estimated on a deterministic, layout-independent
+    The quantile is estimated on a deterministic, layout-independent
     subsample of ``winsorize_samples`` elements (positions
     ``(offset + i * s) mod n`` with ``s`` coprime to ``n``; the offset moves
     every step), which costs O(``winsorize_samples``) instead of a selection
@@ -103,7 +103,7 @@ class Cat(Optimizer):
         betas (Tuple[float, float], optional): ``(beta1, beta2)``. ``beta1``
             interpolates the current gradient into the update direction and the
             agreement scale; ``beta2`` is the decay rate of the stored momentum
-            and agreement EMAs. Default: ``(0.9, 0.97)``.
+            and agreement EMAs. Default: ``(0.95, 0.99)``.
         weight_decay (float, optional): :math:`\lambda`, the skew of the step
             towards zero (see above). ``0`` disables it. Default: ``0.05``.
         init_agreement (float, optional): Initial value of the agreement EMA,
@@ -114,7 +114,10 @@ class Cat(Optimizer):
             largest-magnitude gradient entries of each tensor that are clipped
             to the ``(1 - q)`` quantile, i.e. at most ``floor(q * n)`` elements
             of an ``n``-element tensor, so tensors with fewer than ``1 / q``
-            elements are not clipped. ``0`` disables clipping. Default: ``0.05``.
+            elements are not clipped. ``0`` disables clipping. Default: ``0`` (off).
+            In our benchmarks clipping did not help and made training at high
+            learning rates less stable; e.g. ``0.05`` is an option to try for
+            gradients with heavy outliers.
         winsorize_samples (int or None, optional): Maximum number of elements
             used to estimate the clipping quantile (see "Winsorization"). Tensors with at most this
             many elements use the exact quantile. ``None`` always uses the exact
@@ -164,10 +167,10 @@ class Cat(Optimizer):
         self,
         params: Params,
         lr: float = 5e-4,
-        betas: tuple[float, float] = (0.9, 0.97),
+        betas: tuple[float, float] = (0.95, 0.99),
         weight_decay: float = 0.05,
         init_agreement: float = 0.5,
-        winsorize: float = 0.05,
+        winsorize: float = 0.0,
         winsorize_samples: int | None = 16384,
         noise_level: float = 0.2,
         state_dtype: DType = torch.float32,
